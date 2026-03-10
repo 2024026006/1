@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>웹 지뢰 찾기</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        :root {
+            --bg-color: #f0f2f5;
+            --cell-size: 40px;
+        }
+        body {
+            background-color: var(--bg-color);
+            user-select: none;
+        }
+        .grid-container {
+            display: grid;
+            gap: 2px;
+            background-color: #bbb;
+            border: 4px solid #888;
+            margin: 0 auto;
+        }
+        .cell {
+            width: var(--cell-size);
+            height: var(--cell-size);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            font-size: 1.2rem;
+            cursor: pointer;
+            background-color: #ddd;
+            border: 2px solid;
+            border-color: #eee #999 #999 #eee;
+        }
+        .cell.revealed {
+            background-color: #eee;
+            border: 1px solid #ccc;
+            cursor: default;
+        }
+        .cell.mine {
+            background-color: #ff4d4d;
+        }
+        .cell.flagged::after {
+            content: '🚩';
+            font-size: 0.8rem;
+        }
+        .num-1 { color: #1e40af; }
+        .num-2 { color: #166534; }
+        .num-3 { color: #991b1b; }
+        .num-4 { color: #3730a3; }
+        .num-5 { color: #854d0e; }
+        .num-6 { color: #0891b2; }
+        .num-7 { color: #000000; }
+        .num-8 { color: #374151; }
+
+        @media (max-width: 640px) {
+            :root {
+                --cell-size: 30px;
+            }
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center justify-center min-h-screen p-4">
+
+    <div class="bg-white p-6 rounded-xl shadow-2xl text-center max-w-full">
+        <h1 class="text-3xl font-bold mb-4 text-gray-800">지뢰 찾기</h1>
+        
+        <div class="flex justify-between items-center mb-6 bg-gray-100 p-4 rounded-lg">
+            <div class="text-lg font-mono bg-black text-red-500 px-3 py-1 rounded border-2 border-gray-400">
+                지뢰: <span id="mine-count">0</span>
+            </div>
+            <button id="reset-btn" class="bg-yellow-400 hover:bg-yellow-500 text-2xl p-2 rounded-full shadow-inner transition-transform active:scale-90">
+                😊
+            </button>
+            <div class="text-lg font-mono bg-black text-red-500 px-3 py-1 rounded border-2 border-gray-400">
+                시간: <span id="timer">000</span>
+            </div>
+        </div>
+
+        <div class="mb-6 space-x-2">
+            <button onclick="startGame('easy')" class="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600 transition">초급</button>
+            <button onclick="startGame('medium')" class="px-4 py-2 bg-green-500 text-white rounded hover:bg-green-600 transition">중급</button>
+            <button onclick="startGame('hard')" class="px-4 py-2 bg-purple-500 text-white rounded hover:bg-purple-600 transition">고급</button>
+        </div>
+
+        <div id="game-board" class="grid-container shadow-lg"></div>
+
+        <div class="mt-6 text-sm text-gray-500">
+            <p>좌클릭: 칸 열기 | 우클릭: 깃발 표시</p>
+        </div>
+    </div>
+
+    <script>
+        const boardElement = document.getElementById('game-board');
+        const mineCountElement = document.getElementById('mine-count');
+        const timerElement = document.getElementById('timer');
+        const resetBtn = document.getElementById('reset-btn');
+
+        let board = [];
+        let rows, cols, mines;
+        let revealedCount = 0;
+        let flaggedCount = 0;
+        let gameOver = false;
+        let timer = 0;
+        let timerInterval = null;
+
+        const levels = {
+            easy: { rows: 9, cols: 9, mines: 10 },
+            medium: { rows: 16, cols: 16, mines: 40 },
+            hard: { rows: 16, cols: 30, mines: 99 }
+        };
+
+        function startGame(level) {
+            const config = levels[level];
+            rows = config.rows;
+            cols = config.cols;
+            mines = config.mines;
+            
+            initGame();
+        }
+
+        function initGame() {
+            clearInterval(timerInterval);
+            timer = 0;
+            timerElement.textContent = '000';
+            gameOver = false;
+            revealedCount = 0;
+            flaggedCount = 0;
+            mineCountElement.textContent = mines;
+            resetBtn.textContent = '😊';
+            
+            boardElement.style.gridTemplateColumns = `repeat(${cols}, var(--cell-size))`;
+            boardElement.innerHTML = '';
+            
+            // 보드 배열 생성
+            board = [];
+            for (let r = 0; r < rows; r++) {
+                board[r] = [];
+                for (let c = 0; c < cols; c++) {
+                    board[r][c] = {
+                        r, c,
+                        isMine: false,
+                        isRevealed: false,
+                        isFlagged: false,
+                        neighborMines: 0
+                    };
+                    
+                    const cellDiv = document.createElement('div');
+                    cellDiv.classList.add('cell');
+                    cellDiv.dataset.r = r;
+                    cellDiv.dataset.c = c;
+                    
+                    cellDiv.addEventListener('click', () => handleCellClick(r, c));
+                    cellDiv.addEventListener('contextmenu', (e) => {
+                        e.preventDefault();
+                        handleCellRightClick(r, c);
+                    });
+                    
+                    boardElement.appendChild(cellDiv);
+                }
+            }
+
+            // 지뢰 배치
+            let minesPlaced = 0;
+            while (minesPlaced < mines) {
+                let r = Math.floor(Math.random() * rows);
+                let c = Math.floor(Math.random() * cols);
+                if (!board[r][c].isMine) {
+                    board[r][c].isMine = true;
+                    minesPlaced++;
+                }
+            }
+
+            // 인접 지뢰 수 계산
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    if (board[r][c].isMine) continue;
+                    let count = 0;
+                    for (let dr = -1; dr <= 1; dr++) {
+                        for (let dc = -1; dc <= 1; dc++) {
+                            let nr = r + dr;
+                            let nc = c + dc;
+                            if (nr >= 0 && nr < rows && nc >= 0 && nc < cols && board[nr][nc].isMine) {
+                                count++;
+                            }
+                        }
+                    }
+                    board[r][c].neighborMines = count;
+                }
+            }
+        }
+
+        function startTimer() {
+            if (timerInterval) return;
+            timerInterval = setInterval(() => {
+                timer++;
+                timerElement.textContent = timer.toString().padStart(3, '0');
+                if (timer >= 999) clearInterval(timerInterval);
+            }, 1000);
+        }
+
+        function handleCellClick(r, c) {
+            if (gameOver || board[r][c].isRevealed || board[r][c].isFlagged) return;
+
+            startTimer();
+
+            if (board[r][c].isMine) {
+                endGame(false);
+                return;
+            }
+
+            revealCell(r, c);
+
+            if (revealedCount === (rows * cols) - mines) {
+                endGame(true);
+            }
+        }
+
+        function handleCellRightClick(r, c) {
+            if (gameOver || board[r][c].isRevealed) return;
+
+            startTimer();
+            const cell = board[r][c];
+            const cellDiv = document.querySelector(`[data-r="${r}"][data-c="${c}"]`);
+
+            cell.isFlagged = !cell.isFlagged;
+            if (cell.isFlagged) {
+                cellDiv.classList.add('flagged');
+                flaggedCount++;
+            } else {
+                cellDiv.classList.remove('flagged');
+                flaggedCount--;
+            }
+            mineCountElement.textContent = mines - flaggedCount;
+        }
+
+        function revealCell(r, c) {
+            const cell = board[r][c];
+            if (cell.isRevealed || cell.isFlagged) return;
+
+            cell.isRevealed = true;
+            revealedCount++;
+            
+            const cellDiv = document.querySelector(`[data-r="${r}"][data-c="${c}"]`);
+            cellDiv.classList.add('revealed');
+
+            if (cell.neighborMines > 0) {
+                cellDiv.textContent = cell.neighborMines;
+                cellDiv.classList.add(`num-${cell.neighborMines}`);
+            } else {
+                // 인접 지뢰가 0이면 주변 빈 칸 모두 열기 (Flood Fill)
+                for (let dr = -1; dr <= 1; dr++) {
+                    for (let dc = -1; dc <= 1; dc++) {
+                        let nr = r + dr;
+                        let nc = c + dc;
+                        if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
+                            revealCell(nr, nc);
+                        }
+                    }
+                }
+            }
+        }
+
+        function endGame(isWin) {
+            gameOver = true;
+            clearInterval(timerInterval);
+            resetBtn.textContent = isWin ? '😎' : '😵';
+
+            // 모든 지뢰 표시
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    if (board[r][c].isMine) {
+                        const cellDiv = document.querySelector(`[data-r="${r}"][data-c="${c}"]`);
+                        cellDiv.classList.add('revealed', 'mine');
+                        cellDiv.textContent = '💣';
+                    }
+                }
+            }
+
+            if (isWin) {
+                setTimeout(() => alert('축하합니다! 승리하셨습니다!'), 100);
+            }
+        }
+
+        resetBtn.addEventListener('click', () => initGame());
+
+        // 초기 시작 (초급)
+        window.onload = () => startGame('easy');
+    </script>
+</body>
+</html>
